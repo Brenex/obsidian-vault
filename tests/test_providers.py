@@ -233,9 +233,12 @@ def test_game_scandex_to_igdb_and_upc_rawg_fallback(test_settings: Settings) -> 
             200,
             json={
                 "id": 1,
-                "title": "God of War Ragnarök",
-                "platform": "PlayStation 5",
-                "igdb_metadata": {"id": 112875, "platform_id": 167},
+                "source": "import",
+                "igdb_metadata": {
+                    "id": 112875,
+                    "name": "God of War Ragnarök",
+                    "platform": {"id": 167, "name": "PlayStation 5"},
+                },
             },
         )
     )

@@ -137,12 +137,18 @@ def _lookup_scandex(
         )
 
     payload: dict[str, Any] = response.json()
-    title = str(payload.get("title") or "").strip()
-    if not title:
-        return None
-    platform = str(payload.get("platform") or "").strip()
     igdb_meta = payload.get("igdb_metadata") or {}
     igdb_id = igdb_meta.get("id")
+    title = str(igdb_meta.get("name") or payload.get("title") or payload.get("name") or "").strip()
+    if not title and igdb_id is None:
+        return None
+
+    raw_platform = igdb_meta.get("platform") or payload.get("platform")
+    if isinstance(raw_platform, dict):
+        platform = str(raw_platform.get("name") or "").strip()
+    else:
+        platform = str(raw_platform or "").strip()
+
     return title, platform, int(igdb_id) if igdb_id is not None else None
 
 
