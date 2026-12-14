@@ -1,0 +1,46 @@
+# Secrets & environment
+.env
+.env.*
+!.env.example
+
+# Python / uv / virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+dist/
+build/
+
+# Runtime state, locks, and logs
+.cache/
+*.lock
+!uv.lock
+*.log
+*.tmp
+
+# Generated launchd plists (keep .plist.template)
+*.plist
+
+# Local test vaults, Obsidian state, and iCloud placeholders
+demo_vault/
+test_vault/
+.obsidian/
+*.icloud
+
+# macOS & Editors
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.vscode/
+.idea/
+*.swp
+*.swo

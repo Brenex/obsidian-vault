@@ -1,0 +1,217 @@
+filters:
+  and:
+    - file.inFolder("Library")
+    - 'file.ext == "md"'
+
+formulas:
+  item: 'link(file.path, if(title, title, file.basename))'
+  type_badge: 'if(media_type == "book", "📚 Book", if(media_type == "movie", "🎬 Movie", if(media_type == "music", "💿 Music", "🎮 Game")))'
+  rating_stars: 'if(rating && rating > 0, "★".repeat(min(rating.floor(), 5)) + "☆".repeat(max(0, 5 - min(rating.floor(), 5))), "—")'
+  loan_badge: 'if(loaned_to && loaned_to.toString().trim() != "", "📤 " + loaned_to.toString(), "")'
+
+properties:
+  formula.item:
+    displayName: Title
+  note.title:
+    displayName: Title
+  note.media_type:
+    displayName: Type
+  note.format:
+    displayName: Format
+  note.creator:
+    displayName: Creator
+  note.release_year:
+    displayName: Year
+  note.barcode:
+    displayName: Barcode
+  note.cover:
+    displayName: Cover
+  note.genres:
+    displayName: Genres
+  note.status:
+    displayName: Status
+  note.loaned_to:
+    displayName: "Loaned To"
+  note.rating:
+    displayName: Rating
+  note.date_added:
+    displayName: "Date Added"
+  formula.type_badge:
+    displayName: Media
+  formula.rating_stars:
+    displayName: Stars
+  formula.loan_badge:
+    displayName: Loan
+
+views:
+  - type: cards
+    name: "All Media (Shelf)"
+    image: note.cover
+    imageFit: contain
+    imageAspectRatio: 1.35
+    cardSize: 190
+    filters:
+      and:
+        - 'status == "owned"'
+    sort:
+      - property: date_added
+        direction: DESC
+      - property: title
+        direction: ASC
+    order:
+      - formula.item
+      - creator
+      - formula.type_badge
+      - format
+      - release_year
+      - formula.rating_stars
+      - formula.loan_badge
+
+  - type: cards
+    name: "Books"
+    image: note.cover
+    imageFit: contain
+    imageAspectRatio: 1.5
+    cardSize: 185
+    filters:
+      and:
+        - 'media_type == "book"'
+    sort:
+      - property: creator
+        direction: ASC
+      - property: title
+        direction: ASC
+    order:
+      - formula.item
+      - creator
+      - format
+      - release_year
+      - status
+      - formula.rating_stars
+      - formula.loan_badge
+
+  - type: cards
+    name: "Movies"
+    image: note.cover
+    imageFit: contain
+    imageAspectRatio: 1.5
+    cardSize: 185
+    filters:
+      and:
+        - 'media_type == "movie"'
+    sort:
+      - property: title
+        direction: ASC
+    order:
+      - formula.item
+      - creator
+      - format
+      - release_year
+      - status
+      - formula.rating_stars
+      - formula.loan_badge
+
+  - type: cards
+    name: "Music"
+    image: note.cover
+    imageFit: contain
+    imageAspectRatio: 1.0
+    cardSize: 190
+    filters:
+      and:
+        - 'media_type == "music"'
+    sort:
+      - property: creator
+        direction: ASC
+      - property: release_year
+        direction: ASC
+    order:
+      - formula.item
+      - creator
+      - format
+      - release_year
+      - status
+      - formula.rating_stars
+
+  - type: cards
+    name: "Video Games"
+    image: note.cover
+    imageFit: contain
+    imageAspectRatio: 1.35
+    cardSize: 185
+    filters:
+      and:
+        - 'media_type == "game"'
+    sort:
+      - property: format
+        direction: ASC
+      - property: title
+        direction: ASC
+    order:
+      - formula.item
+      - creator
+      - format
+      - release_year
+      - status
+      - formula.rating_stars
+      - formula.loan_badge
+
+  - type: table
+    name: "Loaned Out"
+    filters:
+      and:
+        - 'loaned_to && loaned_to.toString().trim() != ""'
+    sort:
+      - property: loaned_to
+        direction: ASC
+      - property: title
+        direction: ASC
+    order:
+      - formula.item
+      - formula.type_badge
+      - format
+      - creator
+      - loaned_to
+      - barcode
+
+  - type: cards
+    name: "Wishlist"
+    image: note.cover
+    imageFit: contain
+    imageAspectRatio: 1.35
+    cardSize: 185
+    filters:
+      and:
+        - 'status == "wishlist"'
+    sort:
+      - property: date_added
+        direction: DESC
+    order:
+      - formula.item
+      - formula.type_badge
+      - creator
+      - format
+      - release_year
+
+  - type: table
+    name: "Master Inventory"
+    sort:
+      - property: media_type
+        direction: ASC
+      - property: title
+        direction: ASC
+    order:
+      - formula.item
+      - formula.type_badge
+      - format
+      - creator
+      - release_year
+      - status
+      - loaned_to
+      - rating
+      - genres
+      - barcode
+      - date_added
+    summaries:
+      release_year: Range
+      rating: Average

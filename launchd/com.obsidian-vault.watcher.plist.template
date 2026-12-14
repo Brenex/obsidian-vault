@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>{{LABEL}}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{{PYTHON_BIN}}</string>
+        <string>-m</string>
+        <string>obsidian_vault</string>
+        <string>watch</string>
+        <string>--vault</string>
+        <string>{{VAULT_ROOT}}</string>
+        <string>--env-file</string>
+        <string>{{ENV_FILE}}</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>{{WORKDIR}}</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>StandardOutPath</key>
+    <string>{{LOG_OUT}}</string>
+    <key>StandardErrorPath</key>
+    <string>{{LOG_ERR}}</string>
+</dict>
+</plist>
