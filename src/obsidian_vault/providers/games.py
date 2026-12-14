@@ -92,10 +92,10 @@ def enrich_game(api: ApiClient, barcode: NormalizedBarcode, fmt: str = "") -> En
     if api.settings.rawg_api_key:
         rawg_media = _search_rawg_by_title(api, clean_title, barcode.canonical, resolved_fmt)
         if rawg_media is not None:
+            # Prefer retail box art from UPCitemdb over RAWG's wide gameplay background_image
             if upc_product.image_url and upc_product.image_url not in rawg_media.cover_candidates:
-                rawg_media.cover_candidates.append(upc_product.image_url)
-                if not rawg_media.cover_url:
-                    rawg_media.cover_url = upc_product.image_url
+                rawg_media.cover_candidates.insert(0, upc_product.image_url)
+                rawg_media.cover_url = upc_product.image_url
             return rawg_media
 
     raise LookupError(

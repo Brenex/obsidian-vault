@@ -258,6 +258,12 @@ def ingest_single_barcode(
                 client.close()
 
 
+def _is_addon_barcode(raw_barcode: str) -> bool:
+    """Return True for short numeric price/add-on barcodes (e.g., 2-5 digit EAN-5/UPC-5)."""
+    cleaned = strip_barcode(raw_barcode)
+    return bool(cleaned) and cleaned.isdigit() and len(cleaned) < 8
+
+
 def process_queue(
     settings: Settings,
     *,
@@ -291,6 +297,28 @@ def process_queue(
         try:
             for row, raw_line in zip(rows, raw_lines, strict=True):
                 try:
+                    if _is_addon_barcode(row.barcode):
+                        duplicates_skipped += 1
+                        if not dry_run:
+                            _append_csv_rows(
+                                processed_path,
+                                PROCESSED_HEADERS,
+                                [
+                                    [
+                                        strip_barcode(row.barcode),
+                                        row.media_type,
+                                        row.format,
+                                        row.timestamp,
+                                        _now_iso(),
+                                        "addon_barcode_ignored",
+                                        "",
+                                        "filter",
+                                    ]
+                                ],
+                            )
+                            _drain_consumed_lines(queue_path, [raw_line])
+                        continue
+
                     media_type = resolve_media_type(row.media_type, row.barcode)
                     norm = normalize_barcode(row.barcode, media_type)
 
