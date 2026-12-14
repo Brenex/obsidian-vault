@@ -42,6 +42,31 @@ class ApiClient:
         if self._owns_client:
             self._client.close()
 
+    def __enter__(self) -> ApiClient:
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self.close()
+
+    def get(
+        self,
+        service: str,
+        url: str,
+        *,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        max_retries: int = 2,
+    ) -> httpx.Response:
+        """Issue an HTTP GET request via request()."""
+        return self.request(
+            service,
+            "GET",
+            url,
+            params=params,
+            headers=headers,
+            max_retries=max_retries,
+        )
+
     def request(
         self,
         service: str,

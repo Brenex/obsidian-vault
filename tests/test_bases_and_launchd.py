@@ -5,6 +5,8 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import httpx
+import respx
 import yaml
 from typer.testing import CliRunner
 
@@ -73,18 +75,71 @@ def test_render_launchd_plist_is_valid_xml(tmp_path: Path) -> None:
 
 def test_cli_init_doctor_and_status(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("OBSIDIAN_VAULT_STATE_DIR", str(tmp_path / "state"))
+    empty_env = tmp_path / ".env"
+    empty_env.write_text("", encoding="utf-8")
     vault = tmp_path / "vault"
     runner = CliRunner()
 
-    res_init = runner.invoke(app, ["init-vault", "--vault", str(vault)])
+    res_init = runner.invoke(
+        app, ["init-vault", "--vault", str(vault), "--env-file", str(empty_env)]
+    )
     assert res_init.exit_code == 0
     assert (vault / "Catalog.base").exists()
 
-    res_doc = runner.invoke(app, ["doctor", "--vault", str(vault)])
+    res_doc = runner.invoke(app, ["doctor", "--vault", str(vault), "--env-file", str(empty_env)])
     assert res_doc.exit_code == 0
     assert "obsidian-vault Doctor" in res_doc.stdout
     assert "UPCitemdb Quota" in res_doc.stdout
 
-    res_status = runner.invoke(app, ["status", "--vault", str(vault)])
+    res_status = runner.invoke(
+        app, ["status", "--vault", str(vault), "--env-file", str(empty_env)]
+    )
     assert res_status.exit_code == 0
     assert "Indexed barcode keys" in res_status.stdout
+
+
+@respx.mock
+def test_cli_doctor_ping_and_lookup(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("OBSIDIAN_VAULT_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("DISCOGS_TOKEN", "test-discogs")
+    monkeypatch.setenv("TMDB_READ_ACCESS_TOKEN", "test-tmdb")
+    empty_env = tmp_path / ".env"
+    empty_env.write_text("", encoding="utf-8")
+    vault = tmp_path / "vault"
+    runner = CliRunner()
+    runner.invoke(app, ["init-vault", "--vault", str(vault), "--env-file", str(empty_env)])
+
+    isbn = "9780441172719"
+    respx.get("https://openlibrary.org/api/books").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                f"ISBN:{isbn}": {
+                    "title": "Dune",
+                    "authors": [{"name": "Frank Herbert"}],
+                    "publish_date": "1965",
+                    "cover": {"large": "https://covers.openlibrary.org/b/id/1-L.jpg"},
+                }
+            },
+        )
+    )
+    respx.get("https://api.discogs.com/database/search").mock(
+        return_value=httpx.Response(200, json={"results": []})
+    )
+    respx.get("https://api.themoviedb.org/3/configuration").mock(
+        return_value=httpx.Response(200, json={"images": {}})
+    )
+
+    res_ping = runner.invoke(
+        app,
+        ["doctor", "--vault", str(vault), "--env-file", str(empty_env), "--ping"],
+    )
+    assert res_ping.exit_code == 0
+    assert "Ping: Open Library" in res_ping.stdout
+    assert "Ping: Discogs" in res_ping.stdout
+    assert "Ping: TMDB" in res_ping.stdout
+
+    res_lookup = runner.invoke(app, ["lookup", isbn, "--env-file", str(empty_env)])
+    assert res_lookup.exit_code == 0
+    assert "Dune" in res_lookup.stdout
+    assert "Frank Herbert" in res_lookup.stdout
