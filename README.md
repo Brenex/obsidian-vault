@@ -1,73 +1,279 @@
 # obsidian-vault
 
-Decoupled physical media cataloging pipeline ("Delicious Library" clone) for an iCloud-synced **Obsidian** vault (v1.9.10+), supporting **Books, Movies, Music, and Video Games**.
+A decoupled, automated physical media cataloging pipeline ("Delicious Library" clone) for an iCloud-synced **Obsidian** vault (v1.9.10+), supporting **Books, Movies & TV Box Sets, Music, and Video Games**.
 
-## Architecture
+Scan barcodes with your iPhone, automatically enrich metadata and cache high-resolution cover artwork locally, and browse your collection as a visual cover-art shelf with lending tracking using native **Obsidian Bases** — with zero third-party Obsidian plugins required.
 
-1. **Capture Layer (iOS Shortcut):** Loops over Apple's native `Scan QR/Barcode` action, tags `media_type` (`book`, `movie`, `music`, `game`) and optional `format`, appends CSV rows to `<VAULT_ROOT>/_inbox/media_queue.csv`, and finishes with a `Get File` action to force iCloud Drive sync. See [docs/ios_shortcut.md](docs/ios_shortcut.md).
-2. **Enrichment Layer (Python CLI & Watch Daemon):** Normalizes ISBN/UPC/EAN barcodes, queries primary & fallback APIs with sliding-window rate limits and persistent daily quota tracking, downloads covers locally to `Assets/Covers/`, writes Markdown notes under `Library/<media_type>/`, and logs outcomes to `_inbox/media_processed.csv` and `_inbox/media_failed.csv`.
-3. **Presentation Layer (Obsidian Bases):** Native `Catalog.base` YAML configuration providing shelf cover grids (`All Media (Shelf)`, `Books`, `Movies`, `Music`, `Video Games`, `Wishlist`) and tables (`Loaned Out`, `Master Inventory`) with zero third-party plugins.
+---
 
-## Setup
+## Features
+
+- **4 Physical Media Types:** Books (ISBN-10 / ISBN-13 `978`/`979`), Movies & TV Box Sets (DVD / Blu-ray / 4K UHD), Music (CD / Vinyl / Cassette), and Video Games (modern & retro consoles).
+- **Zero-Plugin Visual Shelf:** Native `Catalog.base` YAML views (`All Media (Shelf)`, `Books`, `Movies`, `Music`, `Video Games`, `Wishlist`, `Loaned Out`, `Master Inventory`) plus `ObsidianVault.md` dashboard.
+- **Offline Cover Caching:** Downloads and validates cover art into `Assets/Covers/<barcode>.<ext>` so your shelf renders offline and never suffers link rot.
+- **Idempotent & Safe Refresh:** Duplicate scans (including ISBN-10 ↔ ISBN-13 and UPC-A ↔ EAN-13 equivalents) are skipped automatically. Running with `--refresh` updates API metadata and covers while preserving your `status`, `loaned_to`, `rating`, `date_added`, custom frontmatter, and Markdown notes.
+- **iCloud Drive Safe:** Detects evicted `.icloud` / dataless files (`brctl download`), prevents clobbering evicted inbox CSVs, uses atomic temp-file writes, and holds inter-process `fcntl.flock` locks outside iCloud Drive (`~/.cache/obsidian-vault/`).
+- **Resilient Queue & Quotas:** Per-item checkpoint commits for crash safety, sliding-window rate limiters, persistent daily quota tracking (UPCitemdb free tier), automatic filtering of short `< 8`-digit price/add-on barcodes, and structured failure logging (`_inbox/media_failed.csv`) with one-command retries.
+- **macOS Background Daemon:** Runs continuously via `watchdog` + iCloud polling with optional macOS notifications (`--notify`) and a one-command `launchd` LaunchAgent installer.
+
+---
+
+## System Architecture
+
+```text
+┌───────────────────────────┐
+│   iPhone (iOS Shortcut)   │  Scan QR/Barcode loop + media_type & format
+└─────────────┬─────────────┘
+              │ Appends row + Get File (iCloud sync flush)
+              ▼
+┌───────────────────────────────────────────────────────────┐
+│  iCloud Drive: <VAULT_ROOT>/_inbox/media_queue.csv        │
+└─────────────┬─────────────────────────────────────────────┘
+              │ watchdog + polling fallback (vault_lock)
+              ▼
+┌───────────────────────────────────────────────────────────┐
+│  obsidian-vault (Python CLI / Watch Daemon / LaunchAgent) │
+│  1. Ignore <8-digit price/add-on barcodes                 │
+│  2. Normalize ISBN-10/13 & UPC-A/EAN-13                   │
+│  3. Enrich via primary & fallback APIs (rate-limited)     │
+│  4. Cache cover art -> Assets/Covers/<barcode>.jpg        │
+│  5. Write/refresh note -> Library/<media_type>/<Title>.md │
+│  6. Log -> _inbox/media_processed.csv or media_failed.csv │
+└─────────────┬─────────────────────────────────────────────┘
+              │ Synced automatically to macOS & iOS
+              ▼
+┌───────────────────────────────────────────────────────────┐
+│  Obsidian v1.9.10+ (Native Obsidian Bases: Catalog.base)  │
+└───────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Vault Layout & Note Schema
+
+Running `obsidian-vault init-vault` scaffolds the following structure inside your `VAULT_ROOT`:
+
+```text
+<VAULT_ROOT>/
+├── Catalog.base                  # Native Obsidian Bases views (8 views)
+├── ObsidianVault.md              # Dashboard embedding Loaned Out & Owned Shelf
+├── _inbox/
+│   ├── media_queue.csv           # Pending scans appended by iOS Shortcut
+│   ├── media_processed.csv       # Audit log of created, refreshed, skipped & ignored rows
+│   └── media_failed.csv          # Unresolved rows with error_code & error_reason
+├── Assets/
+│   └── Covers/
+│       └── <barcode>.jpg         # Locally cached cover art (.jpg/.png/.webp)
+└── Library/
+    ├── book/
+    ├── movie/
+    ├── music/
+    └── game/
+```
+
+### Unified YAML Frontmatter
+
+Every generated note in `Library/<media_type>/` uses this consistent schema:
+
+```yaml
+---
+title: "Dune"
+media_type: book          # book | movie | music | game
+format: "Hardcover"       # Hardcover | 4K UHD | Vinyl | PS5 | Switch 2 | PS1 ...
+creator: "Frank Herbert"  # Author, Director/Creator, Artist, or Developer
+release_year: 1965
+barcode: "9780441172719"
+cover: "[[Assets/Covers/9780441172719.jpg]]"
+genres:
+  - Science Fiction
+status: owned             # owned | wishlist | sold
+loaned_to: ""             # e.g., "Alex" or "[[Alex]]"
+rating: 0                 # 0–5 (rendered as ★☆☆☆☆ in Bases)
+date_added: 2026-12-14
+---
+```
+
+> **Preserved on `--refresh`:** `status`, `loaned_to`, `rating`, `date_added`, any custom frontmatter keys you add, your existing `format` (if set), and the entire Markdown body below the frontmatter.
+
+---
+
+## Prerequisites & Quick Start
+
+### Prerequisites
+- **macOS** (for iCloud Drive + `launchd` integration; CLI also runs on Linux/macOS without `launchd`)
+- **Python 3.12+** and **[uv](https://docs.astral.sh/uv/)**
+- **Obsidian v1.9.10+** with the core **Bases** plugin enabled (**Settings → Core plugins → Bases**)
+
+### 1. Clone & Install
 
 ```bash
-# 1. Install dependencies with uv
+git clone git@github.com:Brenex/obsidian-vault.git
+cd obsidian-vault
 uv sync
+```
 
-# 2. Configure credentials and VAULT_ROOT
+### 2. Find Your iCloud Obsidian Vault Path
+
+```bash
+ls -1 "$HOME/Library/Mobile Documents/iCloud~md~obsidian/Documents/"
+```
+
+### 3. Configure `.env`
+
+```bash
 cp .env.example .env
-# Edit .env with your iCloud vault path and API keys
+```
 
-# 3. Scaffold folders, _inbox CSVs, and Catalog.base in your vault
+Edit `.env` to set `VAULT_ROOT`, `USER_AGENT`, and your API keys (see [Configuration & API Credentials](#configuration--api-credentials) below).
+
+### 4. Scaffold the Vault & Pin iCloud Downloads
+
+```bash
 uv run obsidian-vault init-vault
 ```
 
-## Metadata APIs & Rate Limits
+In macOS **Finder**, right-click your vault folder in iCloud Drive and select **Keep Downloaded** so macOS never evicts `_inbox/` or `Assets/Covers/`.
 
-| Media Type | Primary | Fallback | Notes |
-|---|---|---|---|
-| **Books** | Open Library Books API (`3 req/s`) + Covers API (`100 req/5 min`) | Google Books API | Normalizes ISBN-10 ↔ ISBN-13 (`978`/`979`); `auto` detects ISBNs as `book`; falls back to Google Books when Open Library lacks covers/authors |
-| **Music** | Discogs API (`60 req/min` auth header) | MusicBrainz (`1 req/s`) + Cover Art Archive | Ranks Discogs pressings by format & artwork; falls back to MusicBrainz GTIN + release-group date |
-| **Video Games** | ScanDex API (`GET /lookup`) | UPCitemdb → IGDB (Twitch OAuth) or RAWG | Enriches ScanDex `igdb_metadata.id` directly when IGDB configured; pre-checks credentials before spending UPCitemdb quota |
-| **Movies** | UPCitemdb (`100 req/day`, `6 req/min` free tier) | TMDB `search/movie` + `search/tv` fallback | Regex strips retail format tokens (`4K UHD`, `Blu-ray`, `SteelBook`, etc.), ranks TMDB matches, and falls back to TMDB TV for season/complete-series box sets |
-
-## CLI Usage
+### 5. Verify Setup & Live API Connectivity
 
 ```bash
-# Process pending scans once
-uv run obsidian-vault process
-
-# Refresh metadata on already-cataloged barcodes while preserving status/loaned_to/rating/notes
-uv run obsidian-vault process --refresh
-
-# Dry run
-uv run obsidian-vault process --dry-run
-
-# Add a single barcode directly from the terminal (supports --type auto for ISBNs)
-uv run obsidian-vault add 9780441172719 --format Paperback
-
-# Inspect API metadata for a barcode without writing to the vault
-uv run obsidian-vault lookup 9780441172719 --type auto
-
-# Check vault scaffolding, iCloud download state, API keys, and quotas (+ optional --ping)
 uv run obsidian-vault doctor --ping
+```
 
-# Watch _inbox/media_queue.csv continuously (watchdog + iCloud poll + optional macOS notifications)
-uv run obsidian-vault watch --notify
+### 6. Test Your First Item
 
-# Re-queue failed lookups after adding API keys or waiting for daily quota reset
-uv run obsidian-vault retry-failed
+```bash
+# Dry-lookup against APIs without writing to the vault
+uv run obsidian-vault lookup 9780441172719
 
-# Show queue counts, library totals, and UPCitemdb daily quota remaining
-uv run obsidian-vault status
+# Catalog directly from the terminal
+uv run obsidian-vault add 9780441172719 --format Hardcover
+```
 
-# Install macOS LaunchAgent to run `obsidian-vault watch` on login
+Open **`Catalog.base`** or **`ObsidianVault.md`** in Obsidian to view your shelf.
+
+---
+
+## Configuration & API Credentials
+
+All configuration is loaded from `.env` (never committed to Git).
+
+| Variable | Required? | Purpose & Where to Get It |
+|---|---|---|
+| `VAULT_ROOT` | **Required** | Absolute path to your iCloud Obsidian vault root (can also be overridden via `--vault`) |
+| `USER_AGENT` | Recommended | Custom `App/Version (URL; email)` header required by Open Library, Discogs, and MusicBrainz |
+| `GOOGLE_BOOKS_API_KEY` | Optional | Books fallback ([Google Cloud Console → Books API](https://console.cloud.google.com/)); works unauthenticated at lower quota |
+| `DISCOGS_TOKEN` | Recommended (Music) | Personal access token ([Discogs Developer Settings](https://www.discogs.com/settings/developers)); sent via `Authorization` header |
+| `SCANDEX_API_TOKEN` | Recommended (Games) | Barcode-to-IGDB lookup ([ScanDex / Gamery](https://scandex.gamery.app/)) |
+| `TWITCH_CLIENT_ID` & `TWITCH_CLIENT_SECRET` | Recommended (Games) | Twitch OAuth credentials for [IGDB API](https://dev.twitch.tv/console/apps) (official vertical cover art + metadata) |
+| `RAWG_API_KEY` | Optional (Games) | Fallback game metadata ([RAWG API](https://rawg.io/apidocs)) |
+| `THEGAMESDB_API_KEY` | Optional (Game Box Art) | Free physical console box art ([TheGamesDB](https://forums.thegamesdb.net/viewforum.php?f=10)), great for retro PS1/N64/SNES/GameCube |
+| `STEAMGRIDDB_API_KEY` | Optional (Game Covers) | Free community `600×900` vertical grids ([SteamGridDB API](https://www.steamgriddb.com/profile/preferences/api)) |
+| `MOBYGAMES_API_KEY` | Optional (Paid) | Archival retro cover scans ([MobyGames API](https://www.mobygames.com/api/subscribe/)) — paid subscription only; title/platform lookup |
+| `GAME_COVER_PRIORITY` | Optional | Game cover style preference: `igdb` *(default)*, `retail`, or `boxart` (see below) |
+| `TMDB_READ_ACCESS_TOKEN` or `TMDB_API_KEY` | Required (Movies/TV) | Free v4 Read Access Token or v3 API key ([TMDB API Settings](https://www.themoviedb.org/settings/api)) |
+| `UPCITEMDB_USER_KEY` & `UPCITEMDB_KEY_TYPE` | Optional | Paid UPCitemdb key; leave blank to use the free trial tier (`100 req/day`, `6 req/min`) |
+| `WATCH_DEBOUNCE_SECONDS` | Optional | Wait after iCloud write event before reading queue (default: `2.0`) |
+| `WATCH_POLL_INTERVAL_SECONDS` | Optional | Fallback polling interval in seconds (default: `15.0`) |
+| `MAX_GENRES` | Optional | Maximum genres stored per note (default: `5`) |
+| `HTTP_TIMEOUT_SECONDS` | Optional | Per-request HTTP timeout in seconds (default: `15.0`) |
+| `OBSIDIAN_VAULT_STATE_DIR` | Optional | Directory for lock files & daily quota state outside iCloud (default: `~/.cache/obsidian-vault`) |
+
+### `GAME_COVER_PRIORITY` Options
+
+- **`igdb`** *(default)* — Clean full-length vertical cover art from IGDB (no console banners, consistent aspect ratio). Falls back to TheGamesDB / MobyGames / UPCitemdb / SteamGridDB / RAWG only if IGDB has no cover.
+- **`retail`** — Barcode-exact physical retail case photo from UPCitemdb first (e.g., red Nintendo Switch 2 banner + ESRB), falling back to TheGamesDB → MobyGames → IGDB → SteamGridDB → RAWG. *(Uses 1 UPCitemdb daily call per game.)*
+- **`boxart`** — Physical front box art from TheGamesDB first (ideal for retro consoles like PS1, N64, SNES, GameCube without spending UPCitemdb quota), falling back to MobyGames → UPCitemdb (for brand-new releases like Switch 2) → IGDB → SteamGridDB → RAWG.
+
+---
+
+## Metadata Enrichment & Rate Limits
+
+| Media Type | Primary Pipeline | Fallback Pipeline | Built-In Intelligence |
+|---|---|---|---|
+| **Books** | Open Library Books (`3 req/s`) + Covers (`100 req/5 min`) | Google Books API | Normalizes ISBN-10 ↔ ISBN-13 (`978`/`979`); `media_type=auto` detects ISBNs automatically; queries Google Books when Open Library lacks a cover or author |
+| **Music** | Discogs (`60 req/min` auth header) | MusicBrainz (`1 req/s`) + Cover Art Archive | Ranks Discogs pressings by format match, artwork, year & `"Artist - Album"` parsing; prefers MusicBrainz `release-group.first-release-date` |
+| **Video Games** | ScanDex `/api/v2/lookup` (`igdb_metadata.id`) → IGDB (`4 req/s`) | UPCitemdb → clean title/platform → IGDB or RAWG | Pre-checks IGDB/RAWG credentials before spending UPCitemdb quota; platform-ID & strict `±2` year validation on TheGamesDB, SteamGridDB, and MobyGames so retro entries never collide with modern remakes |
+| **Movies & TV** | UPCitemdb (`100 req/day`, `6 req/min`) → TMDB `search/movie` + `credits` | TMDB `search/tv` (auto-triggered for TV box sets) | Pre-checks TMDB credentials before spending UPCitemdb quota; regex strips retail tokens (`4K UHD`, `Blu-ray`, `SteelBook`, `Criterion`, etc.); ranks TMDB matches by exact title, year & popularity; detects `"Complete Series"` / `"Season X"` / `"Miniseries"` box sets |
+
+- **Price / Add-On Barcode Filter:** Short numeric barcodes under 8 digits (such as 2- to 5-digit EAN-5/UPC-5 price add-ons like `8888`, `52999`, or `90000`) are automatically ignored and logged as `addon_barcode_ignored` in `media_processed.csv` instead of failing into `media_failed.csv`.
+
+---
+
+## CLI Reference
+
+Run commands with `uv run obsidian-vault <command>` (or `.venv/bin/obsidian-vault <command>`):
+
+| Command | Description |
+|---|---|
+| `init-vault [--vault PATH] [--overwrite-bases]` | Scaffold `_inbox/`, `Library/`, `Assets/Covers/`, `Catalog.base`, and `ObsidianVault.md`. Pass `--overwrite-bases` to update templates in an existing vault. |
+| `add <barcode> [--type auto\|book\|movie\|music\|game] [--format FMT] [--refresh]` | Enrich and catalog a single barcode directly into the vault (bypasses CSV queue). Defaults to `--type auto` (detects ISBNs as `book`). |
+| `lookup <barcode> [--type ...] [--format ...]` | Dry-lookup a barcode against APIs and display resolved metadata in a table without writing any files. |
+| `process [--refresh] [--dry-run] [--limit N]` | Process pending rows in `_inbox/media_queue.csv` once. |
+| `watch [--refresh] [--notify]` | Continuously watch `_inbox/media_queue.csv` via `watchdog` + iCloud polling. Pass `--notify` for macOS desktop notifications per batch. |
+| `retry-failed [--error-code CODE]` | Move failed rows from `_inbox/media_failed.csv` back into `_inbox/media_queue.csv` (optionally filtered by error code, e.g., `rate_limit_exceeded`). |
+| `status` | Show queued/processed/failed counts, note totals by media type, indexed barcode keys, and remaining UPCitemdb daily quota. |
+| `doctor [--ping]` | Validate vault scaffolding, check for evicted `.icloud` files, list configured vs. missing API keys, show UPCitemdb quota, and optionally `--ping` live APIs. |
+| `install-launchd [--env-file .env] [--load]` | Generate `~/Library/LaunchAgents/com.obsidian-vault.watcher.plist` and optionally register it with `launchctl bootstrap`. |
+| `uninstall-launchd` | Unload and remove the macOS LaunchAgent plist. |
+
+Every vault command also accepts `--vault <path>` and `--env-file <path>` overrides.
+
+---
+
+## iPhone Barcode Scanner Shortcut
+
+Full step-by-step instructions are in [docs/ios_shortcut.md](docs/ios_shortcut.md). Key tips for Apple Shortcuts:
+
+1. **Set `media_type` explicitly inside each menu branch:** In Apple Shortcuts, an outer `Menu Result` returns the output of the *last* action inside that branch (which would be `media_format` if you have a nested format menu). Use **Text** → **Set variable `media_type`** inside each branch instead.
+2. **Guard against price barcodes on-device (optional):** After `Scan QR or barcode`, tap the `QR/Barcodes` pill inside `Count Characters` and change its type to **`Text`** (otherwise Shortcuts throws *"Unable to decode file contents"*), then alert if `Count < 8`.
+3. **Force iCloud Drive flush inside the loop:** Place **Get File** targeting `<VAULT_ROOT>/_inbox/media_queue.csv` right after **Append to Text File** inside the loop (plus once at the end) so tapping Cancel on the camera still flushes iCloud Drive immediately.
+
+---
+
+## Obsidian Bases Views & Lending Tracker
+
+`Catalog.base` provides 8 pre-configured views compatible with Obsidian v1.9.10+:
+
+- **Shelf Cover Grids (`cards`):** `All Media (Shelf)` (owned), `Books`, `Movies`, `Music`, `Video Games`, and `Wishlist` (`status == "wishlist"`).
+- **Tables (`table`):** `Loaned Out` and `Master Inventory` (with year range & average rating summaries).
+- **Clickable Titles:** Every view uses `formula.item` (`link(file.path, ...)`) so clicking a title opens the note directly.
+- **Lending Tracker:** Set `loaned_to` in any note's Properties to a name (`"Alex"`) or a wikilink (`"[[Alex]]"`). Both formats work cleanly in the `Loaned Out` filter and `📤` shelf badge.
+- **Star Ratings:** Set `rating` to `1`–`5` in Properties to render `★`/`☆` stars (`rating_stars` formula clamps cleanly to 5 stars).
+
+---
+
+## macOS Background Service (`launchd`)
+
+To run `obsidian-vault watch` automatically every time you log in:
+
+```bash
 uv run obsidian-vault install-launchd --load
 ```
+
+The LaunchAgent (`com.obsidian-vault.watcher`) is configured with `RunAtLoad`, `KeepAlive`, `ThrottleInterval=30`, and `ProcessType=Background`.
+
+- **Stdout log:** `~/Library/Logs/obsidian-vault.log`
+- **Stderr log:** `~/Library/Logs/obsidian-vault.err.log`
+- **Stop & remove:** `uv run obsidian-vault uninstall-launchd`
+
+---
+
+## Troubleshooting
+
+- **Refreshed cover image still shows the old thumbnail in Obsidian:** Because `--refresh` overwrites `Assets/Covers/<barcode>.jpg` in place, Obsidian's Electron image cache may display the old bitmap until reloaded. Press `Cmd + P` → **Reload app without saving** (or restart Obsidian).
+- **Evicted `.icloud` warnings in `doctor`:** Right-click your vault folder in Finder → **Keep Downloaded**.
+- **UPCitemdb daily quota exhausted (`100/day` free tier):** Remaining movie/game rows are logged to `_inbox/media_failed.csv` with `error_code=rate_limit_exceeded`. The next day, run `uv run obsidian-vault retry-failed --error-code rate_limit_exceeded`.
+- **Moved the local repo folder and `uv run pytest` fails with `No such file or directory`:** Virtualenv script shebangs hardcode the old directory path. Recreate `.venv` with `rm -rf .venv && uv sync`.
+
+---
 
 ## Development
 
 ```bash
+# Run the full offline test suite (36 tests, respx-mocked HTTP)
 uv run pytest -v
+
+# Run Ruff linter
 uv run ruff check src tests
 ```
