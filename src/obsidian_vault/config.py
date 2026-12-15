@@ -37,6 +37,13 @@ class Settings(BaseSettings):
     twitch_client_id: str = Field(default="", validation_alias="TWITCH_CLIENT_ID")
     twitch_client_secret: str = Field(default="", validation_alias="TWITCH_CLIENT_SECRET")
     rawg_api_key: str = Field(default="", validation_alias="RAWG_API_KEY")
+    thegamesdb_api_key: str = Field(default="", validation_alias="THEGAMESDB_API_KEY")
+    steamgriddb_api_key: str = Field(default="", validation_alias="STEAMGRIDDB_API_KEY")
+    mobygames_api_key: str = Field(default="", validation_alias="MOBYGAMES_API_KEY")
+    game_cover_priority: str = Field(
+        default="igdb",
+        validation_alias="GAME_COVER_PRIORITY",
+    )
 
     # Movies & UPC lookup
     tmdb_read_access_token: str = Field(default="", validation_alias="TMDB_READ_ACCESS_TOKEN")

@@ -30,6 +30,7 @@ def tmp_vault(tmp_path: Path) -> Path:
 def test_settings(tmp_path: Path, tmp_vault: Path) -> Settings:
     """Build test Settings with isolated state_dir and configured credentials."""
     return Settings(
+        _env_file=None,
         vault_root=tmp_vault,
         state_dir=tmp_path / "state",
         user_agent="obsidian-vault-test/0.1.0 (test@example.com)",
@@ -39,5 +40,9 @@ def test_settings(tmp_path: Path, tmp_vault: Path) -> Settings:
         twitch_client_id="test-twitch-id",
         twitch_client_secret="test-twitch-secret",
         rawg_api_key="test-rawg-key",
+        thegamesdb_api_key="",
+        steamgriddb_api_key="",
+        mobygames_api_key="",
+        game_cover_priority="igdb",
         tmdb_read_access_token="test-tmdb-jwt",
     )

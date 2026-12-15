@@ -544,3 +544,138 @@ def test_daily_quota_tracker_exhaustion_and_header_filtering(tmp_path) -> None:
     with pytest.raises(LookupError) as exc:
         small.consume()
     assert exc.value.error_code == "rate_limit_exceeded"
+
+
+@respx.mock
+def test_game_boxart_priority_year_validation_and_retro_match(test_settings: Settings) -> None:
+    _IGDB_TOKEN_CACHE.access_token = ""
+    _IGDB_TOKEN_CACHE.expires_at = 0.0
+    boxart_settings = test_settings.model_copy(
+        update={
+            "thegamesdb_api_key": "tgdb-key",
+            "game_cover_priority": "boxart",
+        }
+    )
+
+    # Retro PS1 Xenogears (1998): TheGamesDB matches platform=10 + year=1998 and wins
+    norm_xeno = normalize_barcode("662248998022", "game")
+    respx.get("https://scandex.gamery.app/api/v2/lookup").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": 2,
+                "igdb_metadata": {
+                    "id": 999,
+                    "name": "Xenogears",
+                    "platform": {"id": 7, "name": "PlayStation"},
+                },
+            },
+        )
+    )
+    respx.post("https://id.twitch.tv/oauth2/token").mock(
+        return_value=httpx.Response(200, json={"access_token": "tw-tok", "expires_in": 3600})
+    )
+    respx.post("https://api.igdb.com/v4/games").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {
+                    "id": 999,
+                    "name": "Xenogears",
+                    "first_release_date": 908841600,  # 1998
+                    "cover": {"image_id": "co_igdb_xeno"},
+                    "involved_companies": [
+                        {"developer": True, "company": {"name": "Square"}}
+                    ],
+                }
+            ],
+        )
+    )
+    tgdb_route = respx.get("https://api.thegamesdb.net/v1/Games/ByGameName").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": {
+                    "games": [
+                        {"id": 500, "game_title": "Xenogears", "release_date": "1998-10-20"}
+                    ]
+                },
+                "include": {
+                    "boxart": {
+                        "base_url": {"original": "https://cdn.thegamesdb.net/orig/"},
+                        "data": {
+                            "500": [
+                                {"type": "boxart", "side": "front", "filename": "xeno-ps1.jpg"}
+                            ]
+                        },
+                    }
+                },
+            },
+        )
+    )
+
+    api = ApiClient(boxart_settings, sleeper=lambda _: None)
+    try:
+        xeno = enrich_media(api, "game", norm_xeno, "PS1")
+    finally:
+        api.close()
+
+    assert "filter%5Bplatform%5D=10" in str(tgdb_route.calls[0].request.url)
+    assert xeno.cover_url == "https://cdn.thegamesdb.net/orig/xeno-ps1.jpg"
+    assert (
+        "https://images.igdb.com/igdb/image/upload/t_cover_big_2x/co_igdb_xeno.jpg"
+        in xeno.cover_candidates
+    )
+
+    # 2026 remake must REJECT a 1998 TheGamesDB match and fall back to IGDB
+    respx.get("https://api.upcitemdb.com/prod/trial/lookup").mock(
+        return_value=httpx.Response(200, json={"code": "OK", "items": []})
+    )
+    respx.post("https://api.igdb.com/v4/games").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {
+                    "id": 999,
+                    "name": "The Legend of Zelda: Ocarina of Time",
+                    "first_release_date": 1793836800,  # 2026
+                    "cover": {"image_id": "cocv5r"},
+                }
+            ],
+        )
+    )
+    respx.get("https://api.thegamesdb.net/v1/Games/ByGameName").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": {
+                    "games": [
+                        {
+                            "id": 161,
+                            "game_title": "The Legend of Zelda: Ocarina of Time",
+                            "release_date": "1998-11-23",
+                        }
+                    ]
+                },
+                "include": {
+                    "boxart": {
+                        "base_url": {"original": "https://cdn.thegamesdb.net/orig/"},
+                        "data": {
+                            "161": [
+                                {"type": "boxart", "side": "front", "filename": "oot-n64.jpg"}
+                            ]
+                        },
+                    }
+                },
+            },
+        )
+    )
+
+    api2 = ApiClient(boxart_settings, sleeper=lambda _: None)
+    try:
+        remake = enrich_media(api2, "game", norm_xeno, "Switch 2")
+    finally:
+        api2.close()
+
+    assert remake.cover_url == "https://images.igdb.com/igdb/image/upload/t_cover_big_2x/cocv5r.jpg"
+    assert "https://cdn.thegamesdb.net/orig/oot-n64.jpg" not in remake.cover_candidates

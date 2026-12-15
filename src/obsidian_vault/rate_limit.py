@@ -192,6 +192,9 @@ class RateLimitRegistry:
             "scandex": SlidingWindowLimiter(3, 1.0),
             "igdb": SlidingWindowLimiter(4, 1.0, min_interval=0.26),
             "rawg": SlidingWindowLimiter(5, 1.0),
+            "thegamesdb": SlidingWindowLimiter(2, 1.0, min_interval=0.5),
+            "steamgriddb": SlidingWindowLimiter(2, 1.0, min_interval=0.5),
+            "mobygames": SlidingWindowLimiter(1, 1.1, min_interval=1.1),
             "tmdb": SlidingWindowLimiter(30, 1.0),
             "upcitemdb": SlidingWindowLimiter(upc_burst, 60.0),
         }

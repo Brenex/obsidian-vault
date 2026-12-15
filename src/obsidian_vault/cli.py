@@ -334,6 +334,21 @@ def cmd_doctor(
             "Configured" if settings.rawg_api_key else "Optional (set RAWG_API_KEY)",
         ),
         (
+            "TheGamesDB (Game boxart)",
+            bool(settings.thegamesdb_api_key),
+            "Configured" if settings.thegamesdb_api_key else "Optional (set THEGAMESDB_API_KEY)",
+        ),
+        (
+            "SteamGridDB (Game grids)",
+            bool(settings.steamgriddb_api_key),
+            "Configured" if settings.steamgriddb_api_key else "Optional (set STEAMGRIDDB_API_KEY)",
+        ),
+        (
+            "MobyGames (Retro covers)",
+            bool(settings.mobygames_api_key),
+            "Configured" if settings.mobygames_api_key else "Optional (paid MOBYGAMES_API_KEY)",
+        ),
+        (
             "TMDB (Movies)",
             bool(settings.tmdb_read_access_token or settings.tmdb_api_key),
             "Configured"
