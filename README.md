@@ -15,7 +15,8 @@ Scan barcodes with your iPhone, automatically enrich metadata and cache high-res
 - **iCloud Drive Safe:** Detects evicted `.icloud` / dataless files (`brctl download`), prevents clobbering evicted inbox CSVs, uses atomic temp-file writes, and holds inter-process `fcntl.flock` locks outside iCloud Drive (`~/.cache/obsidian-vault/`).
 - **Resilient Queue & Quotas:** Per-item checkpoint commits for crash safety, sliding-window rate limiters, persistent daily quota tracking (UPCitemdb free tier), automatic filtering of short `< 8`-digit price/add-on barcodes, and structured failure logging (`_inbox/media_failed.csv`) with one-command retries.
 - **Delicious Library Migration (`import-delicious`):** Bulk-import Apple XML plist exports from Delicious Library with hybrid API enrichment (Open Library, Google Books, TMDB, ScanDex, IGDB, RAWG, Discogs) without spending UPCitemdb quota, preserving original `date_added`, physical formats/platforms, ratings, and notes.
-- **macOS Background Daemon:** Runs continuously via `watchdog` + iCloud polling with optional macOS notifications (`--notify`) and a one-command `launchd` LaunchAgent installer.
+- **Obsidian Desktop Plugin (`obsidian-vault-queue`):** Optional community plugin that replaces (or complements) the macOS daemon — automatically processes `_inbox/media_queue.csv` when Obsidian opens, on a configurable timer, on file changes (including `.icloud` placeholders), or on demand via ribbon icon, status bar, and Command Palette.
+- **macOS Background Daemon (`launchd`):** Runs continuously even when Obsidian is closed via `watchdog` + iCloud polling with optional macOS notifications (`--notify`) and a one-command `launchd` LaunchAgent installer.
 
 ---
 
@@ -33,7 +34,7 @@ Scan barcodes with your iPhone, automatically enrich metadata and cache high-res
               │ watchdog + polling fallback (vault_lock)
               ▼
 ┌───────────────────────────────────────────────────────────┐
-│  obsidian-vault (Python CLI / Watch Daemon / LaunchAgent) │
+│  obsidian-vault (Obsidian Plugin / CLI / Watch / launchd) │
 │  1. Ignore <8-digit price/add-on barcodes                 │
 │  2. Normalize ISBN-10/13 & UPC-A/EAN-13                   │
 │  3. Enrich via primary & fallback APIs (rate-limited)     │
@@ -208,14 +209,16 @@ Run commands with `uv run obsidian-vault <command>` (or `.venv/bin/obsidian-vaul
 | Command | Description |
 |---|---|
 | `init-vault [--vault PATH] [--overwrite-bases]` | Scaffold `_inbox/`, `Library/`, `Assets/Covers/`, `Catalog.base`, and `ObsidianVault.md`. Pass `--overwrite-bases` to update templates in an existing vault. |
-| `add <barcode> [--type auto\|book\|movie\|music\|game] [--format FMT] [--refresh]` | Enrich and catalog a single barcode directly into the vault (bypasses CSV queue). Defaults to `--type auto` (detects ISBNs as `book`). |
+| `add <barcode> [--type auto\|book\|movie\|music\|game] [--format FMT] [--refresh] [--json]` | Enrich and catalog a single barcode directly into the vault (bypasses CSV queue). Defaults to `--type auto` (detects ISBNs as `book`). |
 | `lookup <barcode> [--type ...] [--format ...]` | Dry-lookup a barcode against APIs and display resolved metadata in a table without writing any files. |
-| `process [--refresh] [--dry-run] [--limit N]` | Process pending rows in `_inbox/media_queue.csv` once. |
+| `process [--refresh] [--dry-run] [--limit N] [--json]` | Process pending rows in `_inbox/media_queue.csv` once. |
 | `import-delicious <xml> [--no-enrich] [--refresh] [--dry-run] [--type TYPE] [--limit N] [--use-today-date]` | Import a Delicious Library XML export (Apple plist) with hybrid API enrichment (Open Library/Google Books, TMDB, ScanDex/IGDB/RAWG, Discogs) without consuming UPCitemdb quota, preserving original `date_added`, ratings, and notes. |
 | `watch [--refresh] [--notify]` | Continuously watch `_inbox/media_queue.csv` via `watchdog` + iCloud polling. Pass `--notify` for macOS desktop notifications per batch. |
-| `retry-failed [--error-code CODE]` | Move failed rows from `_inbox/media_failed.csv` back into `_inbox/media_queue.csv` (optionally filtered by error code, e.g., `rate_limit_exceeded`). |
-| `status` | Show queued/processed/failed counts, note totals by media type, indexed barcode keys, and remaining UPCitemdb daily quota. |
+| `retry-failed [--error-code CODE] [--json]` | Move failed rows from `_inbox/media_failed.csv` back into `_inbox/media_queue.csv` (optionally filtered by error code, e.g., `rate_limit_exceeded`). |
+| `status [--json]` | Show queued/processed/failed counts, note totals by media type, indexed barcode keys, and remaining UPCitemdb daily quota. |
 | `doctor [--ping]` | Validate vault scaffolding, check for evicted `.icloud` files, list configured vs. missing API keys, show UPCitemdb quota, and optionally `--ping` live APIs. |
+| `install-plugin [--env-file .env] [--enable] [--overwrite-settings]` | Install the `obsidian-vault-queue` Obsidian desktop plugin into `<vault>/.obsidian/plugins/` pre-configured with your `.venv` Python and `.env` paths. |
+| `uninstall-plugin` | Remove the `obsidian-vault-queue` plugin from the vault and `.obsidian/community-plugins.json`. |
 | `install-launchd [--env-file .env] [--load]` | Generate `~/Library/LaunchAgents/com.obsidian-vault.watcher.plist` and optionally register it with `launchctl bootstrap`. |
 | `uninstall-launchd` | Unload and remove the macOS LaunchAgent plist. |
 
@@ -263,9 +266,38 @@ Full step-by-step instructions are in [docs/ios_shortcut.md](docs/ios_shortcut.m
 
 ---
 
+## Obsidian Desktop Plugin (Alternative to macOS Background Service)
+
+If you prefer not to run an always-on macOS `launchd` daemon, you can install the bundled **Obsidian Vault Queue** desktop plugin (`obsidian_plugin/`). It runs inside Obsidian Desktop and invokes your local `obsidian-vault` virtualenv automatically:
+
+- **On Obsidian Startup:** Drains any UPCs synced to `_inbox/media_queue.csv` while Obsidian was closed.
+- **File Watching (with Debounce):** Watches both Obsidian vault events and `_inbox/` via Node `fs.watch` (including macOS `.media_queue.csv.icloud` placeholders) to process newly synced iPhone scans automatically.
+- **Periodic Timer:** Polls on a configurable interval (default `60s`, set to `0` to disable) with zero subprocess overhead when the queue is empty.
+- **On-Demand Sync:** Trigger anytime via the **barcode ribbon icon**, the clickable **status bar indicator**, or Command Palette commands:
+  - *Process UPC queue now*
+  - *Process UPC queue (refresh existing notes)*
+  - *Retry failed UPCs and process queue*
+  - *Add barcode directly...* (in-app modal)
+  - *Show UPC queue status*
+  - *Toggle automatic queue watcher & timer*
+
+### Install & Enable
+
+```bash
+uv run obsidian-vault install-plugin --enable
+```
+
+Then reload Obsidian (**Cmd + P → Reload app without saving**) and ensure **Community plugins** are turned on in **Settings → Community plugins**. All paths (`pythonPath`, `envFilePath`, `workingDirectory`) are pre-populated automatically in `data.json` and can be adjusted in **Settings → Obsidian Vault Queue**.
+
+- **Update plugin files without resetting your settings:** Re-run `uv run obsidian-vault install-plugin` (add `--overwrite-settings` to reset `data.json`).
+- **Uninstall:** `uv run obsidian-vault uninstall-plugin`
+- **Coexistence with `launchd`:** Because both the plugin and the `launchd` daemon acquire the same inter-process `vault_lock`, you can safely run either one or both. If switching fully to the Obsidian plugin, you can remove the LaunchAgent with `uv run obsidian-vault uninstall-launchd`.
+
+---
+
 ## macOS Background Service (`launchd`)
 
-To run `obsidian-vault watch` automatically every time you log in:
+To run `obsidian-vault watch` continuously in the background even when Obsidian is closed:
 
 ```bash
 uv run obsidian-vault install-launchd --load
@@ -291,8 +323,11 @@ The LaunchAgent (`com.obsidian-vault.watcher`) is configured with `RunAtLoad`, `
 ## Development
 
 ```bash
-# Run the full offline test suite (38 tests, respx-mocked HTTP)
+# Run the full offline Python test suite (respx-mocked HTTP)
 uv run pytest -v
+
+# Run Obsidian plugin Node.js tests (zero npm dependencies)
+node --test tests/plugin.test.mjs
 
 # Run Ruff linter
 uv run ruff check src tests

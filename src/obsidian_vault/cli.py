@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import csv
+import json
 import logging
+from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated
 
@@ -16,6 +18,7 @@ from obsidian_vault.delicious_import import DeliciousItem, ImportSummary, import
 from obsidian_vault.launchd import install_launchd_plist, uninstall_launchd_plist
 from obsidian_vault.models import VALID_MEDIA_TYPES, LookupError, MediaType
 from obsidian_vault.normalize import normalize_barcode
+from obsidian_vault.plugin import install_obsidian_plugin, uninstall_obsidian_plugin
 from obsidian_vault.providers.http import ApiClient
 from obsidian_vault.providers.router import enrich_media
 from obsidian_vault.queue import (
@@ -86,6 +89,9 @@ def cmd_process(
     limit: Annotated[
         int | None, typer.Option("--limit", min=1, help="Max queue rows to process in this run")
     ] = None,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Emit machine-readable JSON summary to stdout")
+    ] = False,
 ) -> None:
     """Process _inbox/media_queue.csv once."""
     settings, vault_root = _resolve_vault(env_file, vault)
@@ -96,7 +102,10 @@ def cmd_process(
         dry_run=dry_run,
         limit=limit,
     )
-    _print_summary(summary)
+    if as_json:
+        typer.echo(json.dumps(asdict(summary)))
+    else:
+        _print_summary(summary)
 
 
 @app.command("add")
@@ -116,6 +125,9 @@ def cmd_add(
     ] = False,
     vault: VaultOpt = None,
     env_file: EnvFileOpt = None,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Emit machine-readable JSON result to stdout")
+    ] = False,
 ) -> None:
     """Enrich and catalog a single barcode directly into the vault (without CSV queue)."""
     settings, vault_root = _resolve_vault(env_file, vault)
@@ -129,11 +141,36 @@ def cmd_add(
             refresh=refresh,
         )
     except LookupError as exc:
-        console.print(f"[red]Lookup failed ({exc.error_code}):[/red] {exc.reason}")
+        if as_json:
+            typer.echo(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "barcode": barcode,
+                        "error_code": exc.error_code,
+                        "reason": exc.reason,
+                    }
+                )
+            )
+        else:
+            console.print(f"[red]Lookup failed ({exc.error_code}):[/red] {exc.reason}")
         raise typer.Exit(code=1) from exc
 
     rel = note_path.relative_to(vault_root).as_posix()
-    console.print(f"[green]{action}[/green] {rel} [dim](source: {source})[/dim]")
+    if as_json:
+        typer.echo(
+            json.dumps(
+                {
+                    "ok": True,
+                    "barcode": barcode,
+                    "action": action,
+                    "note_path": rel,
+                    "source": source,
+                }
+            )
+        )
+    else:
+        console.print(f"[green]{action}[/green] {rel} [dim](source: {source})[/dim]")
 
 
 @app.command("lookup")
@@ -312,17 +349,26 @@ def cmd_retry_failed(
     error_code: Annotated[
         str | None, typer.Option("--error-code", help="Only retry rows matching this error_code")
     ] = None,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Emit machine-readable JSON result to stdout")
+    ] = False,
 ) -> None:
     """Move failed rows from _inbox/media_failed.csv back into _inbox/media_queue.csv."""
     settings, vault_root = _resolve_vault(env_file, vault)
     moved = retry_failed_rows(vault_root, state_dir=settings.state_dir, error_code=error_code)
-    console.print(f"[green]Re-queued {moved} failed row(s).[/green]")
+    if as_json:
+        typer.echo(json.dumps({"requeued": moved}))
+    else:
+        console.print(f"[green]Re-queued {moved} failed row(s).[/green]")
 
 
 @app.command("status")
 def cmd_status(
     vault: VaultOpt = None,
     env_file: EnvFileOpt = None,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Emit machine-readable JSON status to stdout")
+    ] = False,
 ) -> None:
     """Show queue counts, library totals by media type, and UPCitemdb daily quota."""
     settings, vault_root = _resolve_vault(env_file, vault)
@@ -331,6 +377,33 @@ def cmd_status(
     queued_rows, _ = read_queue(queue_path)
     processed_count = _count_csv_data_rows(processed_path)
     failed_count = _count_csv_data_rows(failed_path)
+
+    notes_by_type: dict[str, int] = {}
+    for media_type in VALID_MEDIA_TYPES:
+        folder = vault_root / "Library" / media_type
+        notes_by_type[media_type] = len(list(folder.glob("*.md"))) if folder.exists() else 0
+
+    indexed = len(build_barcode_index(vault_root))
+    registry = RateLimitRegistry(settings)
+    upc_remaining = registry.upcitemdb_daily.remaining()
+    upc_limit = registry.upcitemdb_daily.daily_limit
+
+    if as_json:
+        typer.echo(
+            json.dumps(
+                {
+                    "vault_root": str(vault_root),
+                    "queued": len(queued_rows),
+                    "processed": processed_count,
+                    "failed": failed_count,
+                    "notes": notes_by_type,
+                    "indexed_barcodes": indexed,
+                    "upcitemdb_remaining": upc_remaining,
+                    "upcitemdb_limit": upc_limit,
+                }
+            )
+        )
+        return
 
     table = Table(title=f"obsidian-vault Status — {vault_root}")
     table.add_column("Metric", style="bold")
@@ -341,17 +414,12 @@ def cmd_status(
     table.add_row("Failed (_inbox/media_failed.csv)", str(failed_count))
 
     for media_type in VALID_MEDIA_TYPES:
-        folder = vault_root / "Library" / media_type
-        count = len(list(folder.glob("*.md"))) if folder.exists() else 0
-        table.add_row(f"Notes: Library/{media_type}", str(count))
+        table.add_row(f"Notes: Library/{media_type}", str(notes_by_type[media_type]))
 
-    indexed = len(build_barcode_index(vault_root))
     table.add_row("Indexed barcode keys", str(indexed))
-
-    registry = RateLimitRegistry(settings)
     table.add_row(
         "UPCitemdb daily remaining",
-        f"{registry.upcitemdb_daily.remaining()} / {registry.upcitemdb_daily.daily_limit}",
+        f"{upc_remaining} / {upc_limit}",
     )
     console.print(table)
 
@@ -471,6 +539,69 @@ def cmd_doctor(
         _append_ping_checks(table, settings)
 
     console.print(table)
+
+
+@app.command("install-plugin")
+def cmd_install_plugin(
+    vault: VaultOpt = None,
+    env_file: Annotated[
+        Path, typer.Option("--env-file", help="Path to .env file")
+    ] = Path(".env"),
+    enable: Annotated[
+        bool,
+        typer.Option(
+            "--enable",
+            help="Register plugin in .obsidian/community-plugins.json so Obsidian loads it",
+        ),
+    ] = False,
+    overwrite_settings: Annotated[
+        bool,
+        typer.Option(
+            "--overwrite-settings",
+            help="Reset plugin data.json to default paths and intervals",
+        ),
+    ] = False,
+) -> None:
+    """Install the Obsidian desktop plugin into <vault>/.obsidian/plugins/obsidian-vault-queue."""
+    resolved_env = env_file.resolve() if env_file.exists() else None
+    _, vault_root = _resolve_vault(resolved_env, vault)
+    result = install_obsidian_plugin(
+        vault_root=vault_root,
+        env_file=resolved_env,
+        enable=enable,
+        overwrite_settings=overwrite_settings,
+    )
+    console.print(f"[green]Installed Obsidian plugin in:[/green] {result.plugin_dir}")
+    for path in result.copied_files:
+        console.print(f"  - Wrote {path.name}")
+    console.print(f"  - Configured {result.data_json_path.name}")
+    if result.enabled_in_community_plugins:
+        console.print("  - Enabled in .obsidian/community-plugins.json")
+    elif not enable:
+        console.print(
+            "[dim]Enable 'Obsidian Vault Queue' in Obsidian → Settings → Community plugins "
+            "(or re-run with --enable), then reload Obsidian.[/dim]"
+        )
+    if result.launchd_installed:
+        console.print(
+            "[yellow]Note:[/yellow] The macOS launchd background service is also installed. "
+            "Both share vault locks safely, or run `obsidian-vault uninstall-launchd` "
+            "if you want Obsidian to handle queue syncing exclusively."
+        )
+
+
+@app.command("uninstall-plugin")
+def cmd_uninstall_plugin(
+    vault: VaultOpt = None,
+    env_file: EnvFileOpt = None,
+) -> None:
+    """Remove the obsidian-vault-queue plugin from the target Obsidian vault."""
+    _, vault_root = _resolve_vault(env_file, vault)
+    removed = uninstall_obsidian_plugin(vault_root=vault_root, disable=True)
+    if removed:
+        console.print(f"[green]Removed Obsidian plugin from[/green] {vault_root}")
+    else:
+        console.print("[yellow]No obsidian-vault-queue plugin found in vault.[/yellow]")
 
 
 @app.command("install-launchd")

@@ -1,0 +1,9 @@
+{
+  "id": "obsidian-vault-queue",
+  "name": "Obsidian Vault Queue",
+  "version": "0.1.0",
+  "minAppVersion": "1.9.10",
+  "description": "Watches _inbox/media_queue.csv and processes synced UPC/ISBN barcodes when Obsidian opens, on a timer, on file changes, or on demand.",
+  "author": "obsidian-vault",
+  "isDesktopOnly": true
+}
