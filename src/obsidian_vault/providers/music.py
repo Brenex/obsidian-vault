@@ -216,3 +216,66 @@ def _lookup_musicbrainz(
             source_id=mbid or code,
         )
     return None
+
+
+def enrich_music_by_title(
+    api: ApiClient,
+    *,
+    title: str,
+    creator: str = "",
+    barcode: str = "",
+    fmt: str = "",
+) -> EnrichedMedia | None:
+    """Fallback Discogs search by title (and optional format) when barcode lookup misses."""
+    if not api.settings.discogs_token or not title.strip():
+        return None
+    headers = {"Authorization": f"Discogs token={api.settings.discogs_token}"}
+    query = f"{creator} {title}".strip() if creator else title.strip()
+    params: dict[str, str] = {"type": "release", "q": query, "per_page": "5"}
+    if fmt:
+        params["format"] = fmt
+
+    response = api.request(
+        "discogs",
+        "GET",
+        "https://api.discogs.com/database/search",
+        params=params,
+        headers=headers,
+    )
+    if response.status_code >= 400:
+        return None
+
+    results = (response.json() or {}).get("results") or []
+    if not results:
+        return None
+
+    item = max(results, key=lambda r: _score_discogs_result(r, fmt))
+    found_creator, found_title = _split_discogs_title(str(item.get("title") or ""))
+    if not found_title:
+        return None
+
+    genres = dedupe_genres(
+        [*(item.get("genre") or []), *(item.get("style") or [])],
+        limit=api.settings.max_genres,
+    )
+    cover_candidates = [
+        str(url)
+        for url in (item.get("cover_image"), item.get("thumb"))
+        if url and "spacer.gif" not in str(url)
+    ]
+    inferred_fmt = fmt or ", ".join(
+        str(f) for f in (item.get("format") or [])[:2] if str(f).strip()
+    )
+    return EnrichedMedia(
+        title=found_title,
+        media_type="music",
+        format=inferred_fmt,
+        creator=found_creator or creator,
+        release_year=extract_year(item.get("year")),
+        barcode=barcode,
+        cover_url=cover_candidates[0] if cover_candidates else None,
+        cover_candidates=cover_candidates,
+        genres=genres,
+        source="discogs",
+        source_id=str(item.get("id") or barcode),
+    )

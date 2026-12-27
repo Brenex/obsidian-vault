@@ -118,7 +118,12 @@ def _render_yaml_frontmatter(data: dict[str, Any]) -> str:
     return f"---\n{dumped}\n---\n"
 
 
-def _build_note_body(media: EnrichedMedia, cover_wikilink: str | None) -> str:
+def _build_note_body(
+    media: EnrichedMedia,
+    cover_wikilink: str | None,
+    *,
+    notes: str = "",
+) -> str:
     lines: list[str] = [f"# {media.title}", ""]
     if cover_wikilink:
         inner = cover_wikilink.removeprefix("[[").removesuffix("]]")
@@ -135,6 +140,8 @@ def _build_note_body(media: EnrichedMedia, cover_wikilink: str | None) -> str:
         lines.extend(["## Synopsis", "", media.synopsis, ""])
 
     lines.extend(["## Notes", ""])
+    if notes.strip():
+        lines.extend([notes.strip(), ""])
     return "\n".join(lines)
 
 
@@ -174,8 +181,11 @@ def write_or_refresh_note(
     refresh: bool = False,
     existing_path: Path | None = None,
     added_date: date | None = None,
+    rating: int = 0,
+    notes: str = "",
 ) -> tuple[Path, str]:
     """Create a new catalog note or refresh metadata while preserving user fields."""
+    clamped_rating = max(0, min(5, int(round(rating)))) if rating else 0
     if existing_path is not None and existing_path.exists():
         if not refresh:
             return existing_path, "skipped"
@@ -193,10 +203,14 @@ def write_or_refresh_note(
         updated_fm["genres"] = list(media.genres)
         updated_fm.setdefault("status", "owned")
         updated_fm.setdefault("loaned_to", "")
-        updated_fm.setdefault("rating", 0)
+        updated_fm.setdefault("rating", clamped_rating)
         updated_fm["date_added"] = _parse_date_added(existing_fm.get("date_added"))
 
-        body = existing_body if existing_body.strip() else _build_note_body(media, cover_wikilink)
+        body = (
+            existing_body
+            if existing_body.strip()
+            else _build_note_body(media, cover_wikilink, notes=notes)
+        )
         rendered = _render_yaml_frontmatter(updated_fm) + "\n" + body.lstrip("\n")
         atomic_write_text(existing_path, rendered)
         return existing_path, "refreshed"
@@ -213,10 +227,10 @@ def write_or_refresh_note(
         "genres": list(media.genres),
         "status": "owned",
         "loaned_to": "",
-        "rating": 0,
+        "rating": clamped_rating,
         "date_added": added_date or date.today(),
     }
-    body = _build_note_body(media, cover_wikilink)
+    body = _build_note_body(media, cover_wikilink, notes=notes)
     rendered = _render_yaml_frontmatter(frontmatter) + "\n" + body
     atomic_write_text(target_path, rendered)
     return target_path, "created"

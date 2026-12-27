@@ -169,3 +169,73 @@ def _lookup_google_books(
             synopsis=str(info.get("description") or "").strip(),
         )
     return None
+
+
+def enrich_book_by_title(
+    api: ApiClient,
+    *,
+    title: str,
+    creator: str = "",
+    barcode: str = "",
+    fmt: str = "",
+) -> EnrichedMedia | None:
+    """Fallback Google Books lookup by title (and optional author) without an ISBN."""
+    clean_title = title.strip()
+    if not clean_title:
+        return None
+
+    query = f'intitle:"{clean_title}"'
+    first_author = creator.split(",")[0].strip() if creator else ""
+    if first_author:
+        query += f' inauthor:"{first_author}"'
+
+    params: dict[str, str] = {"q": query, "maxResults": "3"}
+    if api.settings.google_books_api_key:
+        params["key"] = api.settings.google_books_api_key
+
+    response = api.request(
+        "google_books",
+        "GET",
+        "https://www.googleapis.com/books/v1/volumes",
+        params=params,
+    )
+    if response.status_code >= 400:
+        raise LookupError(
+            "network_error",
+            f"Google Books returned HTTP {response.status_code}.",
+        )
+    payload: dict[str, Any] = response.json()
+    items = payload.get("items") or []
+    if not items:
+        return None
+
+    volume = items[0]
+    info = volume.get("volumeInfo") or {}
+    found_title = str(info.get("title") or "").strip()
+    if not found_title:
+        return None
+
+    authors = [str(a).strip() for a in info.get("authors") or [] if str(a).strip()]
+    image_links = info.get("imageLinks") or {}
+    cover_candidates: list[str] = []
+    for size in ("extraLarge", "large", "medium", "thumbnail", "smallThumbnail"):
+        raw_url = image_links.get(size)
+        if raw_url:
+            secure = str(raw_url).replace("http://", "https://", 1)
+            if secure not in cover_candidates:
+                cover_candidates.append(secure)
+
+    return EnrichedMedia(
+        title=found_title,
+        media_type="book",
+        format=fmt,
+        creator=", ".join(authors),
+        release_year=extract_year(info.get("publishedDate")),
+        barcode=barcode,
+        cover_url=cover_candidates[0] if cover_candidates else None,
+        cover_candidates=cover_candidates,
+        genres=dedupe_genres(info.get("categories") or [], limit=api.settings.max_genres),
+        source="google_books",
+        source_id=str(volume.get("id") or barcode),
+        synopsis=str(info.get("description") or "").strip(),
+    )

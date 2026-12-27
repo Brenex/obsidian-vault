@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
@@ -10,6 +11,31 @@ from obsidian_vault.models import EnrichedMedia, LookupError, NormalizedBarcode
 from obsidian_vault.normalize import clean_game_title
 from obsidian_vault.providers.http import ApiClient, dedupe_genres, extract_year
 from obsidian_vault.providers.upcitemdb import lookup_upc_product
+
+_GAME_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_GAME_TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+_IGDB_PLATFORM_ALIASES: dict[str, tuple[str, ...]] = {
+    "ps1": ("playstation",),
+    "ps2": ("playstation 2",),
+    "ps3": ("playstation 3",),
+    "ps4": ("playstation 4",),
+    "ps5": ("playstation 5",),
+    "switch": ("nintendo switch",),
+    "switch 2": ("nintendo switch 2",),
+    "3ds": ("nintendo 3ds",),
+    "ds": ("nintendo ds",),
+    "gba": ("game boy advance",),
+    "gamecube": ("nintendo gamecube", "gamecube"),
+    "wii": ("wii",),
+    "wii u": ("wii u",),
+    "xbox": ("xbox",),
+    "xbox 360": ("xbox 360",),
+    "xbox one": ("xbox one",),
+    "xbox series x": ("xbox series",),
+    "dreamcast": ("dreamcast",),
+    "pc": ("pc", "windows", "mac"),
+}
 
 
 class IgdbTokenCache:
@@ -296,29 +322,186 @@ def _search_igdb_by_title(
     platform_hint: str,
     barcode: str,
     fmt: str,
+    *,
+    year_hint: int | None = None,
 ) -> EnrichedMedia | None:
     escaped = title.replace('"', '\\"')
     fields = (
         "fields name, cover.image_id, cover.url, genres.name, first_release_date, "
         "involved_companies.company.name, involved_companies.developer, platforms.name;"
     )
-    games = _query_igdb(api, f'search "{escaped}"; {fields} limit 5;')
+    games = _query_igdb(api, f'search "{escaped}"; {fields} limit 8;')
     if not games:
         return None
-    chosen = _pick_platform_match(games, platform_hint)
+    chosen = _pick_best_igdb_match(games, title, platform_hint, year_hint=year_hint)
     return _igdb_to_media(api, chosen, barcode, fmt)
 
 
-def _pick_platform_match(games: list[dict[str, Any]], platform_hint: str) -> dict[str, Any]:
+def _norm_game_title(text: str) -> str:
+    return _GAME_ALNUM_RE.sub("", text.lower())
+
+
+def _game_titles_compatible(query: str, candidate: str) -> bool:
+    q_norm = _norm_game_title(query)
+    c_norm = _norm_game_title(candidate)
+    if not q_norm or not c_norm:
+        return False
+    if q_norm == c_norm or q_norm in c_norm or c_norm in q_norm:
+        return True
+    q_tokens = {
+        t for t in _GAME_TOKEN_RE.findall(query.lower()) if t not in {"the", "a", "an", "of"}
+    }
+    c_tokens = {
+        t for t in _GAME_TOKEN_RE.findall(candidate.lower()) if t not in {"the", "a", "an", "of"}
+    }
+    if not q_tokens or not c_tokens:
+        return False
+    overlap = len(q_tokens & c_tokens) / min(len(q_tokens), len(c_tokens))
+    return overlap >= 0.5
+
+
+def _platform_matches_igdb(game: dict[str, Any], platform_hint: str) -> bool:
     if not platform_hint:
-        return games[0]
-    hint_lower = platform_hint.lower()
-    for game in games:
-        for plat in game.get("platforms") or []:
-            pname = str(plat.get("name") or "").lower()
-            if hint_lower in pname or pname in hint_lower:
-                return game
-    return games[0]
+        return False
+    hint_lower = platform_hint.strip().lower()
+    aliases = _IGDB_PLATFORM_ALIASES.get(hint_lower, (hint_lower,))
+    for plat in game.get("platforms") or []:
+        pname = str(plat.get("name") or "").lower()
+        for alias in aliases:
+            if alias == "playstation":
+                if pname == "playstation":
+                    return True
+            elif alias == "wii":
+                if pname == "wii":
+                    return True
+            elif alias == "xbox":
+                if pname == "xbox":
+                    return True
+            elif alias in pname or pname in alias:
+                return True
+    return False
+
+
+def _pick_best_igdb_match(
+    games: list[dict[str, Any]],
+    query_title: str,
+    platform_hint: str,
+    *,
+    year_hint: int | None = None,
+) -> dict[str, Any]:
+    q_norm = _norm_game_title(query_title)
+
+    def score(item: tuple[int, dict[str, Any]]) -> tuple[int, int, int, int, int]:
+        idx, game = item
+        name = str(game.get("name") or "")
+        c_norm = _norm_game_title(name)
+        if c_norm == q_norm:
+            exact = 2
+        elif q_norm and (q_norm in c_norm or c_norm in q_norm):
+            exact = 1
+        else:
+            exact = 0
+        plat = 1 if _platform_matches_igdb(game, platform_hint) else 0
+        has_cover = 1 if (game.get("cover") or {}).get("image_id") else 0
+        year_score = 0
+        ts = game.get("first_release_date")
+        if year_hint and isinstance(ts, (int, float)):
+            cand_year = datetime.fromtimestamp(ts, tz=UTC).year
+            if abs(cand_year - year_hint) <= 2:
+                year_score = 1
+        return (exact, plat, year_score, has_cover, -idx)
+
+    return max(enumerate(games), key=score)[1]
+
+
+def enrich_game_by_title(
+    api: ApiClient,
+    *,
+    raw_title: str,
+    platform: str,
+    barcode: str,
+    norm_barcode: NormalizedBarcode | None = None,
+    year_hint: int | None = None,
+    fallback_cover_url: str | None = None,
+    use_scandex: bool = True,
+) -> EnrichedMedia | None:
+    """Enrich a video game via ScanDex (optional) -> IGDB/RAWG by title, never using UPCitemdb."""
+    synthetic_barcode = norm_barcode or NormalizedBarcode(
+        raw=barcode,
+        cleaned=barcode,
+        canonical=barcode,
+        candidates=(barcode,) if barcode else (),
+    )
+
+    if use_scandex and norm_barcode is not None and api.settings.scandex_api_token:
+        scandex_hit = _lookup_scandex(api, norm_barcode)
+        if scandex_hit is not None:
+            scandex_title, scandex_platform, igdb_id = scandex_hit
+            resolved_fmt = platform or scandex_platform
+            if igdb_id is not None and _has_igdb_creds(api):
+                igdb_media = _fetch_igdb_by_id(api, igdb_id, barcode, resolved_fmt)
+                if igdb_media is not None:
+                    return _augment_game_covers(
+                        api,
+                        igdb_media,
+                        synthetic_barcode,
+                        fallback_cover_url=fallback_cover_url,
+                        allow_upc_fallback=False,
+                    )
+            if _has_igdb_creds(api) and scandex_title:
+                igdb_media = _search_igdb_by_title(
+                    api,
+                    scandex_title,
+                    resolved_fmt,
+                    barcode,
+                    resolved_fmt,
+                    year_hint=year_hint,
+                )
+                if igdb_media is not None:
+                    return _augment_game_covers(
+                        api,
+                        igdb_media,
+                        synthetic_barcode,
+                        fallback_cover_url=fallback_cover_url,
+                        allow_upc_fallback=False,
+                    )
+
+    clean_title, inferred_platform = clean_game_title(raw_title)
+    query_title = clean_title or raw_title.strip()
+    resolved_fmt = platform or inferred_platform or ""
+    if not query_title:
+        return None
+
+    if _has_igdb_creds(api):
+        igdb_media = _search_igdb_by_title(
+            api,
+            query_title,
+            resolved_fmt,
+            barcode,
+            resolved_fmt,
+            year_hint=year_hint,
+        )
+        if igdb_media is not None and _game_titles_compatible(query_title, igdb_media.title):
+            return _augment_game_covers(
+                api,
+                igdb_media,
+                synthetic_barcode,
+                fallback_cover_url=fallback_cover_url,
+                allow_upc_fallback=False,
+            )
+
+    if api.settings.rawg_api_key:
+        rawg_media = _search_rawg_by_title(api, query_title, barcode, resolved_fmt)
+        if rawg_media is not None and _game_titles_compatible(query_title, rawg_media.title):
+            return _augment_game_covers(
+                api,
+                rawg_media,
+                synthetic_barcode,
+                fallback_cover_url=fallback_cover_url,
+                allow_upc_fallback=False,
+            )
+
+    return None
 
 
 def _search_rawg_by_title(
@@ -589,11 +772,18 @@ def _augment_game_covers(
     barcode: NormalizedBarcode,
     *,
     upc_image_url: str | None = None,
+    fallback_cover_url: str | None = None,
+    allow_upc_fallback: bool = True,
 ) -> EnrichedMedia:
     """Order and augment game cover candidates according to GAME_COVER_PRIORITY."""
     priority = (api.settings.game_cover_priority or "igdb").strip().lower()
     retail_url = upc_image_url
-    if priority == "retail" and not retail_url and api.rate_limits.upcitemdb_daily.remaining() > 0:
+    if (
+        allow_upc_fallback
+        and priority == "retail"
+        and not retail_url
+        and api.rate_limits.upcitemdb_daily.remaining() > 0
+    ):
         try:
             upc_hit = lookup_upc_product(api, barcode)
             if upc_hit:
@@ -613,7 +803,8 @@ def _augment_game_covers(
         sgdb_url = _fetch_steamgriddb_cover(api, media.title, media.release_year)
 
     if (
-        priority == "boxart"
+        allow_upc_fallback
+        and priority == "boxart"
         and not tgdb_url
         and not moby_url
         and not retail_url
@@ -627,13 +818,21 @@ def _augment_game_covers(
             pass
 
     if priority == "retail":
-        ordered = _dedupe_urls([retail_url, tgdb_url, moby_url, *existing, sgdb_url])
+        ordered = _dedupe_urls(
+            [retail_url, tgdb_url, moby_url, *existing, sgdb_url, fallback_cover_url]
+        )
     elif priority == "boxart":
-        ordered = _dedupe_urls([tgdb_url, moby_url, retail_url, *existing, sgdb_url])
+        ordered = _dedupe_urls(
+            [tgdb_url, moby_url, retail_url, *existing, sgdb_url, fallback_cover_url]
+        )
     elif media.source == "rawg":
-        ordered = _dedupe_urls([retail_url, tgdb_url, moby_url, sgdb_url, *existing])
+        ordered = _dedupe_urls(
+            [retail_url, tgdb_url, moby_url, sgdb_url, *existing, fallback_cover_url]
+        )
     else:
-        ordered = _dedupe_urls([*existing, tgdb_url, moby_url, retail_url, sgdb_url])
+        ordered = _dedupe_urls(
+            [*existing, tgdb_url, moby_url, retail_url, sgdb_url, fallback_cover_url]
+        )
 
     media.cover_candidates = ordered
     media.cover_url = ordered[0] if ordered else None

@@ -12,8 +12,9 @@ from rich.console import Console
 from rich.table import Table
 
 from obsidian_vault.config import Settings, load_settings
+from obsidian_vault.delicious_import import DeliciousItem, ImportSummary, import_delicious_xml
 from obsidian_vault.launchd import install_launchd_plist, uninstall_launchd_plist
-from obsidian_vault.models import VALID_MEDIA_TYPES, LookupError
+from obsidian_vault.models import VALID_MEDIA_TYPES, LookupError, MediaType
 from obsidian_vault.normalize import normalize_barcode
 from obsidian_vault.providers.http import ApiClient
 from obsidian_vault.providers.router import enrich_media
@@ -206,6 +207,102 @@ def cmd_watch(
         )
     except KeyboardInterrupt:
         console.print("\n[yellow]Stopped obsidian-vault watcher.[/yellow]")
+
+
+@app.command("import-delicious")
+def cmd_import_delicious(
+    xml_path: Annotated[
+        Path,
+        typer.Argument(
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="Path to Delicious Library XML export file",
+        ),
+    ],
+    vault: VaultOpt = None,
+    env_file: EnvFileOpt = None,
+    no_enrich: Annotated[
+        bool,
+        typer.Option(
+            "--no-enrich",
+            help="Import directly from XML without calling external metadata APIs",
+        ),
+    ] = False,
+    refresh: Annotated[
+        bool,
+        typer.Option("--refresh", help="Refresh existing notes while preserving user fields"),
+    ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Preview items without writing files or calling APIs"),
+    ] = False,
+    use_today_date: Annotated[
+        bool,
+        typer.Option(
+            "--use-today-date",
+            help="Set date_added to today instead of Delicious Library's creationDate",
+        ),
+    ] = False,
+    media_type: Annotated[
+        str | None,
+        typer.Option(
+            "--type",
+            "-t",
+            help="Only import one media type: book, movie, music, or game",
+        ),
+    ] = None,
+    limit: Annotated[
+        int | None,
+        typer.Option("--limit", min=1, help="Max items to import in this run"),
+    ] = None,
+    quiet: Annotated[
+        bool,
+        typer.Option("--quiet", "-q", help="Only print the final summary table"),
+    ] = False,
+) -> None:
+    """Import a Delicious Library XML export into the vault with hybrid API enrichment."""
+    settings, vault_root = _resolve_vault(env_file, vault)
+
+    resolved_filter: MediaType | None = None
+    if media_type is not None:
+        normalized_mt = media_type.strip().lower()
+        if normalized_mt not in VALID_MEDIA_TYPES:
+            console.print(
+                f"[red]Invalid --type '{media_type}'.[/red] "
+                f"Expected one of: {', '.join(VALID_MEDIA_TYPES)}."
+            )
+            raise typer.Exit(code=1)
+        resolved_filter = normalized_mt  # type: ignore[assignment]
+
+    def _progress(idx: int, total: int, item: DeliciousItem, action: str, source: str) -> None:
+        if quiet:
+            return
+        if action in ("created", "refreshed"):
+            style = "green"
+        elif action in ("skipped", "would_create", "would_refresh"):
+            style = "dim"
+        else:
+            style = "red"
+        fmt_label = f" [{item.format}]" if item.format else ""
+        console.print(
+            f"[{idx}/{total}] [{style}]{action}[/{style}] "
+            f"{item.media_type}: {item.title}{fmt_label} [dim]({source})[/dim]"
+        )
+
+    summary = import_delicious_xml(
+        settings,
+        vault_root=vault_root,
+        xml_path=xml_path.expanduser().resolve(),
+        enrich=not no_enrich,
+        refresh=refresh,
+        dry_run=dry_run,
+        use_today_date=use_today_date,
+        media_type_filter=resolved_filter,
+        limit=limit,
+        on_progress=_progress,
+    )
+    _print_import_summary(summary)
 
 
 @app.command("retry-failed")
@@ -494,3 +591,24 @@ def _print_summary(summary: ProcessSummary) -> None:
         f"Refreshed={summary.refreshed} | Duplicates={summary.duplicates_skipped} | "
         f"Failed={summary.failed}"
     )
+
+
+def _print_import_summary(summary: ImportSummary) -> None:
+    title = "Delicious Library Import" + (" (DRY RUN)" if summary.dry_run else "")
+    table = Table(title=title)
+    table.add_column("Metric", style="bold")
+    table.add_column("Value", justify="right")
+
+    table.add_row("Total parsed", str(summary.total_parsed))
+    for mt in VALID_MEDIA_TYPES:
+        if mt in summary.by_type:
+            table.add_row(f"  - {mt}", str(summary.by_type[mt]))
+    table.add_row("Created" if not summary.dry_run else "Would create", str(summary.created))
+    table.add_row("Refreshed" if not summary.dry_run else "Would refresh", str(summary.refreshed))
+    table.add_row("Duplicates skipped", str(summary.duplicates_skipped))
+    if not summary.dry_run:
+        table.add_row("API enriched", str(summary.enriched_api))
+        table.add_row("XML fallback", str(summary.xml_fallback))
+        table.add_row("Covers cached", str(summary.covers_cached))
+        table.add_row("Failed", str(summary.failed))
+    console.print(table)

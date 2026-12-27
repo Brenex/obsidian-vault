@@ -14,6 +14,7 @@ Scan barcodes with your iPhone, automatically enrich metadata and cache high-res
 - **Idempotent & Safe Refresh:** Duplicate scans (including ISBN-10 ↔ ISBN-13 and UPC-A ↔ EAN-13 equivalents) are skipped automatically. Running with `--refresh` updates API metadata and covers while preserving your `status`, `loaned_to`, `rating`, `date_added`, custom frontmatter, and Markdown notes.
 - **iCloud Drive Safe:** Detects evicted `.icloud` / dataless files (`brctl download`), prevents clobbering evicted inbox CSVs, uses atomic temp-file writes, and holds inter-process `fcntl.flock` locks outside iCloud Drive (`~/.cache/obsidian-vault/`).
 - **Resilient Queue & Quotas:** Per-item checkpoint commits for crash safety, sliding-window rate limiters, persistent daily quota tracking (UPCitemdb free tier), automatic filtering of short `< 8`-digit price/add-on barcodes, and structured failure logging (`_inbox/media_failed.csv`) with one-command retries.
+- **Delicious Library Migration (`import-delicious`):** Bulk-import Apple XML plist exports from Delicious Library with hybrid API enrichment (Open Library, Google Books, TMDB, ScanDex, IGDB, RAWG, Discogs) without spending UPCitemdb quota, preserving original `date_added`, physical formats/platforms, ratings, and notes.
 - **macOS Background Daemon:** Runs continuously via `watchdog` + iCloud polling with optional macOS notifications (`--notify`) and a one-command `launchd` LaunchAgent installer.
 
 ---
@@ -210,6 +211,7 @@ Run commands with `uv run obsidian-vault <command>` (or `.venv/bin/obsidian-vaul
 | `add <barcode> [--type auto\|book\|movie\|music\|game] [--format FMT] [--refresh]` | Enrich and catalog a single barcode directly into the vault (bypasses CSV queue). Defaults to `--type auto` (detects ISBNs as `book`). |
 | `lookup <barcode> [--type ...] [--format ...]` | Dry-lookup a barcode against APIs and display resolved metadata in a table without writing any files. |
 | `process [--refresh] [--dry-run] [--limit N]` | Process pending rows in `_inbox/media_queue.csv` once. |
+| `import-delicious <xml> [--no-enrich] [--refresh] [--dry-run] [--type TYPE] [--limit N] [--use-today-date]` | Import a Delicious Library XML export (Apple plist) with hybrid API enrichment (Open Library/Google Books, TMDB, ScanDex/IGDB/RAWG, Discogs) without consuming UPCitemdb quota, preserving original `date_added`, ratings, and notes. |
 | `watch [--refresh] [--notify]` | Continuously watch `_inbox/media_queue.csv` via `watchdog` + iCloud polling. Pass `--notify` for macOS desktop notifications per batch. |
 | `retry-failed [--error-code CODE]` | Move failed rows from `_inbox/media_failed.csv` back into `_inbox/media_queue.csv` (optionally filtered by error code, e.g., `rate_limit_exceeded`). |
 | `status` | Show queued/processed/failed counts, note totals by media type, indexed barcode keys, and remaining UPCitemdb daily quota. |
@@ -218,6 +220,24 @@ Run commands with `uv run obsidian-vault <command>` (or `.venv/bin/obsidian-vaul
 | `uninstall-launchd` | Unload and remove the macOS LaunchAgent plist. |
 
 Every vault command also accepts `--vault <path>` and `--env-file <path>` overrides.
+
+### Importing from Delicious Library
+
+Export your collection from Delicious Library as an XML file (`File → Export…`), then run:
+
+```bash
+# Preview what will be imported (no files written, no API calls)
+uv run obsidian-vault import-delicious ~/Documents/Library\ Export.xml --dry-run
+
+# Full hybrid import: enriches via configured APIs (zero UPCitemdb quota) with XML fallback
+uv run obsidian-vault import-delicious ~/Documents/Library\ Export.xml
+
+# Optional: import one media type at a time, or skip API enrichment entirely
+uv run obsidian-vault import-delicious ~/Documents/Library\ Export.xml --type movie
+uv run obsidian-vault import-delicious ~/Documents/Library\ Export.xml --no-enrich
+```
+
+The importer is idempotent (re-running skips already-cataloged items by barcode/identifier), preserves Delicious Library's original `creationDate` as `date_added` (pass `--use-today-date` to override), carries over ratings and custom notes, and gracefully handles items without EAN/ISBN barcodes.
 
 ---
 
@@ -271,7 +291,7 @@ The LaunchAgent (`com.obsidian-vault.watcher`) is configured with `RunAtLoad`, `
 ## Development
 
 ```bash
-# Run the full offline test suite (36 tests, respx-mocked HTTP)
+# Run the full offline test suite (38 tests, respx-mocked HTTP)
 uv run pytest -v
 
 # Run Ruff linter

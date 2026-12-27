@@ -17,11 +17,12 @@ _MOVIE_FORMAT_TOKENS_RE = re.compile(
     r"blu[\s\-]?ray(?:\s*3d)?|bd[\s\-]?live|hd[\s\-]?dvd|dvd|"
     r"digital\s*copy|digital\s*hd|digital\s*code|digital|ultraviolet|uv|"
     r"combo\s*pack|steelbook|steel\s*book|mediabook|digibook|slipcover|"
-    r"special\s*edition|collector'?s\s*edition|limited\s*edition|anniversary\s*edition|"
+    r"special\s*edition|collector'?s\s*edition|limited\s*edition|"
+    r"(?:\d+(?:st|nd|rd|th)\s+)?anniversary\s*edition|ultimate\s*edition|"
     r"criterion\s*collection|director'?s\s*cut|extended\s*edition|extended\s*cut|"
     r"unrated(?:\s*edition)?|theatrical\s*cut|remastered|restored|"
     r"widescreen|full\s*screen|pan\s*&\s*scan|anamorphic|"
-    r"\d+[\s\-]?disc(?:\s*set)?|region\s*[a-c0-9]|ntsc|pal|"
+    r"\d+[\s\-]?disc(?:\s*set)?|region\s*[a-c0-9]|ntsc|pal|\bbd\b|"
     r"movie\s*only|includes\s*digital|hdr10\+?|dolby\s*vision|dolby\s*atmos"
     r")\b",
     re.IGNORECASE,
@@ -32,13 +33,20 @@ _GAME_PLATFORM_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:playstation\s*5|ps\s*5)\b", re.IGNORECASE), "PS5"),
     (re.compile(r"\b(?:playstation\s*4|ps\s*4)\b", re.IGNORECASE), "PS4"),
     (re.compile(r"\b(?:playstation\s*3|ps\s*3)\b", re.IGNORECASE), "PS3"),
+    (re.compile(r"\b(?:playstation\s*2|ps\s*2)\b", re.IGNORECASE), "PS2"),
+    (re.compile(r"\b(?:playstation\s*1|ps\s*1|psx)\b", re.IGNORECASE), "PS1"),
     (re.compile(r"\b(?:nintendo\s*switch\s*2|switch\s*2)\b", re.IGNORECASE), "Switch 2"),
     (re.compile(r"\b(?:nintendo\s*switch|switch)\b", re.IGNORECASE), "Switch"),
     (re.compile(r"\b(?:xbox\s*series\s*[xs](?:\s*/\s*[xs])?)\b", re.IGNORECASE), "Xbox Series X"),
     (re.compile(r"\b(?:xbox\s*one)\b", re.IGNORECASE), "Xbox One"),
     (re.compile(r"\b(?:xbox\s*360)\b", re.IGNORECASE), "Xbox 360"),
     (re.compile(r"\b(?:nintendo\s*3ds|3ds)\b", re.IGNORECASE), "3DS"),
+    (re.compile(r"\b(?:nintendo\s*ds)\b", re.IGNORECASE), "DS"),
+    (re.compile(r"\b(?:game\s*boy\s*advance|gba)\b", re.IGNORECASE), "GBA"),
+    (re.compile(r"\b(?:nintendo\s*gamecube|gamecube)\b", re.IGNORECASE), "GameCube"),
     (re.compile(r"\b(?:wii\s*u)\b", re.IGNORECASE), "Wii U"),
+    (re.compile(r"\b(?:nintendo\s*wii)\b", re.IGNORECASE), "Wii"),
+    (re.compile(r"\b(?:sega\s*dreamcast|dreamcast)\b", re.IGNORECASE), "Dreamcast"),
     (re.compile(r"\b(?:pc\s*dvd|windows\s*pc|pc\s*game)\b", re.IGNORECASE), "PC"),
 )
 
@@ -239,13 +247,31 @@ def _normalize_retail_barcode(raw: str, cleaned: str) -> NormalizedBarcode:
     )
 
 
+_TRAILING_ARTICLE_RE = re.compile(r"^(.+?),\s+(The|An|A)$", re.IGNORECASE)
+
+
+def restore_leading_article(title: str) -> str:
+    """Convert inverted library titles like 'Patriot, The' back to 'The Patriot'."""
+    match = _TRAILING_ARTICLE_RE.match(title.strip())
+    if not match:
+        return title.strip()
+    body, article = match.groups()
+    return f"{article} {body}".strip()
+
+
 def clean_movie_title(raw_title: str) -> tuple[str, int | None]:
     """Strip DVD/Blu-ray/4K retail packaging tokens and extract optional release year hint."""
     year_hint: int | None = None
     year_match = _YEAR_PARENS_RE.search(raw_title)
+    if not year_match:
+        year_match = re.search(r"\((19\d{2}|20\d{2})\b", raw_title)
     if year_match:
-        year_str = year_match.group(1) or year_match.group(2)
-        year_hint = int(year_str)
+        group2 = (
+            year_match.group(2) if year_match.lastindex and year_match.lastindex >= 2 else None
+        )
+        year_str = year_match.group(1) or group2
+        if year_str:
+            year_hint = int(year_str)
 
     cleaned = _BRACKETED_TAG_RE.sub(" ", raw_title)
     cleaned = _MOVIE_FORMAT_TOKENS_RE.sub(" ", cleaned)
@@ -255,6 +281,7 @@ def clean_movie_title(raw_title: str) -> tuple[str, int | None]:
     cleaned = _LEADING_SEP_RE.sub("", cleaned).strip()
     # Collapse leftover empty connectors like "Title + " or "Title / "
     cleaned = re.sub(r"\s+[+/&-]\s*$", "", cleaned).strip()
+    cleaned = restore_leading_article(cleaned)
     return cleaned, year_hint
 
 

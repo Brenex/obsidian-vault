@@ -11,6 +11,111 @@ from obsidian_vault.providers.http import ApiClient, dedupe_genres, extract_year
 from obsidian_vault.providers.upcitemdb import UpcProduct, lookup_upc_product
 
 _ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_COLLECTION_BOXSET_RE = re.compile(
+    r"\b(?:trilogy|quadrilogy|anthology|\d+[\s\-]?film\s+collection|complete\s+\d+\s+film|"
+    r"motion\s+picture\s+trilogy|multi[\s\-]?feature|double\s+feature)\b",
+    re.IGNORECASE,
+)
+
+
+def _titles_are_compatible(query: str, candidate: str) -> bool:
+    """Guard against unrelated TMDB matches when enriching directly by title."""
+    q_norm = _norm_compare(query)
+    c_norm = _norm_compare(candidate)
+    if not q_norm or not c_norm:
+        return False
+    if q_norm == c_norm:
+        return True
+    q_tokens = {
+        t for t in _TOKEN_RE.findall(query.lower()) if t not in {"the", "a", "an", "of"}
+    }
+    c_tokens = {
+        t for t in _TOKEN_RE.findall(candidate.lower()) if t not in {"the", "a", "an", "of"}
+    }
+    if not q_tokens or not c_tokens:
+        return False
+    jaccard = len(q_tokens & c_tokens) / len(q_tokens | c_tokens)
+    return jaccard >= 0.6
+
+
+def enrich_movie_by_title(
+    api: ApiClient,
+    *,
+    raw_title: str,
+    barcode: str,
+    fmt: str = "",
+    year_hint: int | None = None,
+    fallback_cover_url: str | None = None,
+    is_tv_hint: bool = False,
+) -> EnrichedMedia | None:
+    """Enrich a movie or TV box set directly via TMDB without consuming UPCitemdb quota."""
+    if not api.settings.tmdb_read_access_token and not api.settings.tmdb_api_key:
+        return None
+
+    # Multi-film box sets (e.g., Bond 50, LOTR Trilogy) should keep their collection title
+    # instead of collapsing into a single movie entry.
+    if _COLLECTION_BOXSET_RE.search(raw_title):
+        return None
+
+    synthetic_barcode = NormalizedBarcode(
+        raw=barcode,
+        cleaned=barcode,
+        canonical=barcode,
+        candidates=(barcode,) if barcode else (),
+    )
+    synthetic_upc = UpcProduct(
+        title=raw_title,
+        image_url=fallback_cover_url,
+        matched_barcode=barcode,
+    )
+
+    prefer_tv = is_tv_hint or is_likely_tv_boxset(raw_title)
+    if prefer_tv:
+        tv_title, extracted_tv_year = clean_tv_title(raw_title)
+        tv_year = year_hint or extracted_tv_year
+        if tv_title:
+            tv_media = _enrich_from_tmdb_tv(
+                api, synthetic_barcode, fmt, synthetic_upc, tv_title, tv_year
+            )
+            if tv_media is None and tv_year is not None:
+                tv_media = _enrich_from_tmdb_tv(
+                    api, synthetic_barcode, fmt, synthetic_upc, tv_title, None
+                )
+            if tv_media is not None and _titles_are_compatible(tv_title, tv_media.title):
+                return tv_media
+
+    clean_title, extracted_year = clean_movie_title(raw_title)
+    effective_year = year_hint or extracted_year
+    if not clean_title:
+        return None
+
+    movie_hit = _search_tmdb_movie(api, clean_title, effective_year)
+    if movie_hit is None and effective_year is not None:
+        movie_hit = _search_tmdb_movie(api, clean_title, None)
+
+    if movie_hit is not None:
+        hit_title = str(movie_hit.get("title") or "")
+        if _titles_are_compatible(clean_title, hit_title):
+            return _build_movie_media(
+                api, synthetic_barcode, fmt, synthetic_upc, clean_title, movie_hit
+            )
+
+    if not prefer_tv:
+        tv_title, extracted_tv_year = clean_tv_title(raw_title)
+        tv_year = year_hint or extracted_tv_year
+        if tv_title:
+            tv_media = _enrich_from_tmdb_tv(
+                api, synthetic_barcode, fmt, synthetic_upc, tv_title, tv_year
+            )
+            if tv_media is None and tv_year is not None:
+                tv_media = _enrich_from_tmdb_tv(
+                    api, synthetic_barcode, fmt, synthetic_upc, tv_title, None
+                )
+            if tv_media is not None and _titles_are_compatible(tv_title, tv_media.title):
+                return tv_media
+
+    return None
 
 
 def enrich_movie(api: ApiClient, barcode: NormalizedBarcode, fmt: str = "") -> EnrichedMedia:
